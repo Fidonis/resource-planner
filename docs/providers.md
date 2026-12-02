@@ -189,13 +189,17 @@ Directory mapping:
 
 | Setting | Meaning |
 |---|---|
-| `includeGroups`, `includeRoles` | Import only people in one of these groups or holding one of these roles. Empty: everybody. |
+| `includeGroups`, `includeRoles` | Import only people in one of these groups or holding one of these roles. Empty: everybody. A role in `includeRoles` must also be listed in the setting *Realm roles to read*. |
 | `groupTeams` | `Group=Team`, one per line, most important first. A person gets the team of the first of their groups that is listed. Without `=` the team has the group's name. |
 | `createTeams` | Create a listed team that does not exist yet (applies only to the listed groups). |
 | `defaultTeam` | Team for people without a listed group. **It must exist.** Without it such people are reported and not imported. |
 | `groupSkills` | `Group=Skill`, one per line. People in the group get the skill added; the import never removes a skill. |
 | `defaultAllocationPercent` | Share for new members; default: the setting. |
 | `missing` | `CLOSE` deactivates members the directory no longer returns; `KEEP` leaves them. |
+
+A person holds a realm role when it is assigned to them, to one of their groups or to a parent of
+such a group. A role that reaches somebody only as part of a composite role does not count. Client
+roles are not read.
 
 A person whose e-mail address matches an existing member is adopted by that member. A person
 whose address is already used by a member of another integration is reported ("already in use").
