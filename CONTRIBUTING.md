@@ -141,5 +141,5 @@ The approved exceptions are listed in the `License check` workflow, each with it
 
 ## Trademarks
 
-"Fidonis" and its logo are trademarks of Fidonis GmbH (in Gründung) and are not covered by the MIT
+"Fidonis" and its logo are trademarks of Fidonis GmbH and are not covered by the MIT
 License. See [`TRADEMARK.md`](TRADEMARK.md) for the rules on how you may and may not use them.
