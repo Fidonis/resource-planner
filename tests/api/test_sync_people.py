@@ -12,7 +12,9 @@ from tests.api.support import FIRST_WEEK, Api, Caller
 from tests.api.sync_support import INTEGRATIONS, counts, integration, sync, write
 from tests.api.world import ABSENCES, ASSIGNMENTS, MEMBERS, TEAMS, member, skill, task, team, week
 
-from planner_api.providers.keycloak import KeycloakDirectory
+from planner_api.config import Settings
+from planner_api.providers.base import ExternalPerson
+from planner_api.providers.keycloak import KeycloakConfig, KeycloakDirectory
 
 PEOPLE = (
     "Name;Email;Active;Groups\r\n"
@@ -333,6 +335,13 @@ GROUPS = {
     "g1/children": [{"id": "g3", "name": "API", "path": "/Backend/API", "subGroupCount": 0}],
 }
 MEMBERS_OF = {"g1": [USERS[1]], "g2": [USERS[1]], "g3": [USERS[0]]}
+# The realm roles of the stand-in: who holds one directly, and which groups carry one.
+ROLE_USERS = {"rp-planner": [USERS[0]]}
+ROLE_GROUPS = {
+    "on-frontend": [GROUPS[""][1]],
+    "on-backend": [GROUPS[""][0]],
+    "on-api": [GROUPS["g1/children"][0]],
+}
 
 
 def keycloak_handler(secret: str = "right") -> Any:
@@ -356,8 +365,14 @@ def keycloak_handler(secret: str = "right") -> Any:
             return httpx.Response(200, json=GROUPS[rest.removeprefix("groups/")])
         if rest.startswith("groups/") and rest.endswith("/members"):
             return httpx.Response(200, json=MEMBERS_OF.get(rest.split("/")[1], []))
-        if rest == "roles/rp-planner/users":
-            return httpx.Response(200, json=[USERS[0]])
+        if rest.startswith("roles/"):
+            _, role, holders = rest.split("/")
+            if role not in ROLE_USERS and role not in ROLE_GROUPS:
+                return httpx.Response(404)
+            if holders == "users":
+                return httpx.Response(200, json=ROLE_USERS.get(role, [])[first : first + size])
+            # Keycloak applies "first" to the groups of a role, but not "max".
+            return httpx.Response(200, json=ROLE_GROUPS.get(role, [])[first:])
         return httpx.Response(404)
 
     return handle
@@ -431,6 +446,68 @@ async def test_keycloak_roles_can_select_who_is_imported(sync_api: Api) -> None:
     run = await sync(admin, made["id"])
     assert counts(run) == (1, 0, 0, 0)
     assert set(await members_by_name(admin)) == {"Ada Lovelace"}
+
+
+@pytest.mark.usefixtures("keycloak")
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        ("on-frontend", {"Bob Builder"}),
+        ("on-backend", {"Ada Lovelace", "Bob Builder"}),  # Ada through the subgroup /Backend/API
+        ("on-api", {"Ada Lovelace"}),  # a subgroup hands nothing up to its parent
+    ],
+)
+async def test_keycloak_roles_held_through_a_group_select_too(
+    sync_api: Api, role: str, expected: set[str]
+) -> None:
+    admin = await sync_api.admin()
+    made = await keycloak_integration(
+        admin,
+        {"includeRoles": [role], "defaultTeam": "Everyone", "createTeams": False},
+        roles=[role],
+    )
+    await team(admin, "Everyone")
+    run = await sync(admin, made["id"])
+    assert counts(run) == (len(expected), 0, 0, 0)
+    assert set(await members_by_name(admin)) == expected
+
+
+@pytest.mark.parametrize("honours_max", [False, True])
+async def test_keycloak_reads_every_group_that_carries_a_role(
+    monkeypatch: pytest.MonkeyPatch, honours_max: bool
+) -> None:
+    """All of the list is read, whether or not Keycloak cuts it at ``max``."""
+    groups = [{"id": f"t{n}", "name": f"T{n}", "path": f"/T{n}"} for n in range(25)]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "t"})
+        rest = request.url.path.removeprefix("/admin/realms/planner/")
+        first = int(request.url.params.get("first", 0))
+        end = first + int(request.url.params.get("max", 100))
+        if rest == "groups":
+            return httpx.Response(200, json=groups[first:end])
+        if rest == "roles/wide/groups":
+            return httpx.Response(200, json=groups[first : end if honours_max else None])
+        if rest == "users":
+            return httpx.Response(200, json=USERS[:1][first:end])
+        if rest == "groups/t24/members":
+            return httpx.Response(200, json=USERS[:1])
+        return httpx.Response(200, json=[])
+
+    monkeypatch.setattr(KeycloakDirectory, "transport", httpx.MockTransport(handle), raising=False)
+    config = KeycloakConfig.model_validate(
+        {
+            "baseUrl": "http://keycloak.test:8080",
+            "realm": "planner",
+            "clientId": "planner-sync",
+            "clientSecret": "right",
+            "roles": ["wide"],
+            "pageSize": 10,
+        }
+    )
+    people = [p async for p in KeycloakDirectory(Settings.model_construct()).fetch_members(config)]
+    assert [p.roles for p in people if isinstance(p, ExternalPerson)] == [("wide",)]
 
 
 async def test_keycloak_problems_are_told_in_plain_words(

@@ -135,16 +135,43 @@ class KeycloakDirectory(ProviderBase):
                 return
             first += size
 
-    async def _groups(self, client: httpx.AsyncClient, size: int) -> AsyncIterator[tuple[str, str]]:
-        """``(id, path)`` of every group, subgroups included."""
-        pending: list[dict[str, Any]] = [g async for g in self._pages(client, "groups", size)]
+    async def _groups(
+        self, client: httpx.AsyncClient, size: int
+    ) -> AsyncIterator[tuple[str, str, tuple[str, ...]]]:
+        """``(id, path, lineage)`` of every group, subgroups included.
+
+        The lineage holds the ids from the top-level group down to the group itself.
+        """
+        pending: list[tuple[dict[str, Any], tuple[str, ...]]] = [
+            (g, ()) async for g in self._pages(client, "groups", size)
+        ]
         while pending:
-            group = pending.pop(0)
-            yield group["id"], group.get("path") or "/" + group["name"]
+            group, parents = pending.pop(0)
+            lineage = (*parents, group["id"])
+            yield group["id"], group.get("path") or "/" + group["name"], lineage
             if group.get("subGroupCount") or group.get("subGroups"):
-                pending.extend(
-                    [g async for g in self._pages(client, f"groups/{group['id']}/children", size)]
-                )
+                children = f"groups/{group['id']}/children"
+                pending.extend([(g, lineage) async for g in self._pages(client, children, size)])
+
+    async def _role_groups(
+        self, client: httpx.AsyncClient, role: str, size: int
+    ) -> AsyncIterator[str]:
+        """Ids of the groups a realm role is assigned to; their subgroups are not listed.
+
+        Keycloak applies ``first`` to this list but not ``max``, so the length of a page says
+        nothing about the end: read on until nothing new arrives.
+        """
+        seen: set[str] = set()
+        first = 0
+        while True:
+            rows = await self._get(client, f"roles/{role}/groups", first=first, max=size)
+            fresh = [row["id"] for row in rows if row["id"] not in seen]
+            if not fresh:
+                return
+            for group_id in fresh:
+                seen.add(group_id)
+                yield group_id
+            first += len(rows)
 
     # --- the provider interface ------------------------------------------------------------
 
@@ -162,7 +189,7 @@ class KeycloakDirectory(ProviderBase):
     async def fetch_groups(self, config: BaseModel) -> AsyncIterator[ExternalGroup]:
         assert isinstance(config, KeycloakConfig)
         async with self._session(config) as client:
-            async for group_id, path in self._groups(client, config.page_size):
+            async for group_id, path, _ in self._groups(client, config.page_size):
                 yield ExternalGroup(group_id, path)
 
     async def fetch_members(
@@ -171,14 +198,21 @@ class KeycloakDirectory(ProviderBase):
         assert isinstance(config, KeycloakConfig)
         async with self._session(config) as client:
             size = config.page_size
-            groups_of: dict[str, set[str]] = {}
-            async for group_id, path in self._groups(client, size):
-                async for member in self._pages(client, f"groups/{group_id}/members", size):
-                    groups_of.setdefault(member["id"], set()).add(path)
             roles_of: dict[str, set[str]] = {}
+            roles_on: dict[str, set[str]] = {}  # group id -> the roles assigned to that group
             for role in config.roles:
                 async for holder in self._pages(client, f"roles/{role}/users", size):
                     roles_of.setdefault(holder["id"], set()).add(role)
+                async for group_id in self._role_groups(client, role, size):
+                    roles_on.setdefault(group_id, set()).add(role)
+            groups_of: dict[str, set[str]] = {}
+            async for group_id, path, lineage in self._groups(client, size):
+                # A group hands its roles down to its subgroups.
+                inherited = {role for g in lineage for role in roles_on.get(g, ())}
+                async for member in self._pages(client, f"groups/{group_id}/members", size):
+                    groups_of.setdefault(member["id"], set()).add(path)
+                    if inherited:
+                        roles_of.setdefault(member["id"], set()).update(inherited)
             async for user in self._pages(client, "users", size, briefRepresentation="true"):
                 username = str(user.get("username") or "")
                 if not username or username.startswith(SERVICE_ACCOUNT_PREFIX):
