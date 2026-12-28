@@ -4,9 +4,9 @@ This is the trademark notice for the Resource Planner project. It is published a
 license (see [`LICENSE`](LICENSE)) and complements it: the MIT license grants broad rights to the
 *source code*, this notice restricts how the project's *name and identity* may be used.
 
-## Marks claimed by Fidonis GmbH (i. G.)
+## Marks claimed by Fidonis GmbH
 
-The following are unregistered trademarks of **Fidonis GmbH (in Gründung)** (hereafter "Fidonis"):
+The following are unregistered trademarks of **Fidonis GmbH** (hereafter "Fidonis"):
 
 - **"Fidonis"** – the company name and the corresponding word and figurative marks (logo). The logo
   appears in the web interface and in `src/ui/planner_ui/static/favicon.svg`.
